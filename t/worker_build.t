@@ -302,8 +302,33 @@ if ($client) {
     while (time < $until) { $client_status = $client->poll; last if $client_status->{state} ne 'running'; sleep 0.02 }
 }
 is($client_status && $client_status->{state}, 'completed', 'client completes without blocking on the worker');
+is($client_status && $client_status->{cache_state}, 'cached', 'client reports the shared inventory cache outcome');
+is($client_status && $client_status->{cache_key}, Plugins::BlissLibrary::CandidateInventory::cache_key(
+    scope => $descriptor->{scope}, source => $descriptor->{source}),
+    'client reports the same shared cache key as the inventory contract');
 my $client_artifact = $client_status && $client_status->{artifact};
 ok($client_artifact && -r $client_artifact->{path}, 'client returns a readable mixer artifact');
+{
+    no warnings qw(redefine once);
+    local *File::Temp::newdir = sub { die "newdir is unavailable in Lyrion's File::Temp\n" };
+    my $legacy_client = eval { Plugins::BlissLibrary::MixerClient->start(
+        work_dir => $dir, command => [$^X, 'bin/build-inventory.pl'],
+        request => {schema => 'bliss-library-worker-request-v1', lyrion_path => $lyrion, bliss_path => $bliss,
+            scope => {kind => 'library', id => 'jazz'}, verified_library_ids => ['jazz'],
+            media_roots => ['/music'], scan_generation => 'scan-1', cache_dir => $auto_cache},
+        is_current => sub { 1 },
+    ) };
+    ok($legacy_client, 'client starts with the File::Temp API shipped by Lyrion') or diag $@;
+    if ($legacy_client) {
+        my $work_path = "$legacy_client->{directory}";
+        my $status;
+        my $until = time + 20;
+        while (time < $until) { $status = $legacy_client->poll; last if $status->{state} ne 'running'; sleep 0.02 }
+        is($status && $status->{state}, 'completed', 'client completes with the legacy File::Temp API');
+        undef $legacy_client;
+        ok(!-e $work_path, 'worker temporary directory is removed when the client is released');
+    }
+}
 my $stale_client = Plugins::BlissLibrary::MixerClient->start(
     work_dir => $dir, command => [$^X, 'bin/build-inventory.pl'],
     request => {schema => 'bliss-library-worker-request-v1', lyrion_path => $lyrion, bliss_path => $bliss,

@@ -56,4 +56,33 @@ my $existing_output = eval { Plugins::BlissLibrary::Worker->start(
     stderr_path => File::Spec->catfile($dir, 'no-overwrite.err'),
 ); 1 };
 ok(!$existing_output, 'existing output is never overwritten');
+{
+    package Local::TiedLogHandle;
+    sub TIEHANDLE { bless {}, shift }
+    sub PRINT { 1 }
+    sub FILENO { return 2 }
+}
+my ($tied_worker, $tied_error);
+{
+    local *STDERR;
+    tie *STDERR, 'Local::TiedLogHandle';
+    $tied_worker = eval { Plugins::BlissLibrary::Worker->start(
+        command => [$^X, '-e', 'print qq(tied-log-ok); print STDERR qq(tied-error-ok)'],
+        stdout_path => File::Spec->catfile($dir, 'tied.out'),
+        stderr_path => File::Spec->catfile($dir, 'tied.err'),
+    ) };
+    $tied_error = $@;
+    $tied_error ||= 'server log handle was not preserved' unless tied *STDERR;
+}
+ok($tied_worker, 'worker starts when the server has a tied STDERR without an OPEN method') or diag $tied_error;
+if ($tied_worker) {
+    is(run_until_done($tied_worker)->{state}, 'completed', 'worker completes with a tied server log handle');
+    open my $out_fh, '<', File::Spec->catfile($dir, 'tied.out') or die $!;
+    is(do { local $/; <$out_fh> }, 'tied-log-ok', 'worker captures stdout when server STDERR is tied');
+    close $out_fh;
+    open my $err_fh, '<', File::Spec->catfile($dir, 'tied.err') or die $!;
+    is(do { local $/; <$err_fh> }, 'tied-error-ok', 'worker captures stderr when server STDERR is tied');
+    close $err_fh;
+}
+is($tied_error, '', 'server log handle remains tied');
 done_testing();
