@@ -41,6 +41,16 @@ my $failed = Plugins::BlissLibrary::Worker->start(
 my $failure = run_until_done($failed);
 is($failure->{state}, 'failed', 'nonzero child exit fails');
 is($failure->{exit_code}, 7, 'failure retains exit code');
+SKIP: {
+    skip 'Unix child reaping semantics required', 2 if $^O eq 'MSWin32';
+    my $reaped = Plugins::BlissLibrary::Worker->start(
+        command => [$^X, '-e', 'exit 7'],
+        stdout_path => File::Spec->catfile($dir, 'reaped.out'), stderr_path => File::Spec->catfile($dir, 'reaped.err'),
+    );
+    my $pid = $reaped->{proc}->pid;
+    is(waitpid($pid, 0), $pid, 'simulated external child reaper collected the worker');
+    is($reaped->poll->{state}, 'failed', 'lost exit status cannot be mistaken for successful completion');
+}
 my $slow = Plugins::BlissLibrary::Worker->start(
     command => [$^X, '-e', 'sleep 10'],
     stdout_path => File::Spec->catfile($dir, 'cancel.out'), stderr_path => File::Spec->catfile($dir, 'cancel.err'),

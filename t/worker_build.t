@@ -308,6 +308,19 @@ is($client_status && $client_status->{cache_key}, Plugins::BlissLibrary::Candida
     'client reports the same shared cache key as the inventory contract');
 my $client_artifact = $client_status && $client_status->{artifact};
 ok($client_artifact && -r $client_artifact->{path}, 'client returns a readable mixer artifact');
+SKIP: {
+    skip 'Unix child reaping semantics required', 2 if $^O eq 'MSWin32';
+    my $reaped_client = Plugins::BlissLibrary::MixerClient->start(
+        work_dir => $dir, command => [$^X, 'bin/build-inventory.pl'],
+        request => {schema => 'bliss-library-worker-request-v1', lyrion_path => $lyrion, bliss_path => $bliss,
+            scope => {kind => 'library', id => 'jazz'}, verified_library_ids => ['jazz'],
+            media_roots => ['/music'], scan_generation => 'scan-1', cache_dir => $auto_cache},
+        is_current => sub { 1 },
+    );
+    my $pid = $reaped_client->{worker}->{proc}->pid;
+    is(waitpid($pid, 0), $pid, 'external handler reaps completed inventory worker');
+    is($reaped_client->poll->{state}, 'completed', 'valid completed descriptor survives lost child exit status');
+}
 {
     no warnings qw(redefine once);
     local *File::Temp::newdir = sub { die "newdir is unavailable in Lyrion's File::Temp\n" };
@@ -387,5 +400,51 @@ close $module;
     my $included_until = time + 20;
     while (time < $included_until) { $included_status = $included->poll; last if $included_status->{state} ne 'running'; sleep 0.02 }
     like($included_status->{error} || '', qr/include propagated/, 'worker inherits host Perl include paths');
+}
+{
+    my $scan_fixture = DBI->connect("dbi:SQLite:dbname=$lyrion", '', '', {RaiseError => 1});
+    $scan_fixture->do(q{DELETE FROM library_track WHERE library = 'jazz'});
+    $scan_fixture->do(q{INSERT INTO library_track VALUES ('jazz',1)});
+    $scan_fixture->disconnect;
+    my $scan_client = Plugins::BlissLibrary::MixerClient->start(
+        work_dir => $dir, command => [$^X, 'bin/build-inventory.pl'],
+        request => {schema => 'bliss-library-worker-request-v1', lyrion_path => $lyrion,
+            bliss_path => File::Spec->catfile($dir, 'unavailable-bliss.db'),
+            scope => {kind => 'library', id => 'jazz'}, verified_library_ids => ['jazz'],
+            media_roots => ['/music'], scan_generation => 'scan-1', cache_dir => $auto_cache,
+            scan_snapshot => 1},
+        is_current => sub { 1 },
+    );
+    my $scan_status;
+    my $until = time + 20;
+    while (time < $until) { $scan_status = $scan_client->poll; last if $scan_status->{state} ne 'running'; sleep 0.02 }
+    is($scan_status->{state}, 'completed', 'scan snapshot succeeds without fingerprinting a changing Bliss database')
+        or diag($scan_status->{error} || 'no worker error');
+    if ($scan_status->{state} eq 'completed') {
+        open my $fh, '<:raw', $scan_status->{artifact}->{path} or die $!;
+        my $paths = JSON::PP->new->utf8->decode(do { local $/; <$fh> });
+        close $fh;
+        is_deeply($paths, ['one.flac'], 'scan snapshot contains only local tracks in the selected library');
+    } else { fail('scan snapshot contains only local tracks in the selected library') }
+    my $lock_db = DBI->connect("dbi:SQLite:dbname=$lyrion", '', '', {RaiseError => 1});
+    $lock_db->do('BEGIN EXCLUSIVE');
+    my $clock = 0;
+    my $locked = Plugins::BlissLibrary::MixerClient->start(
+        work_dir => $dir, command => [$^X, 'bin/build-inventory.pl'], clock => sub { $clock },
+        request => {schema => 'bliss-library-worker-request-v1', lyrion_path => $lyrion,
+            bliss_path => $bliss, scope => {kind => 'library', id => 'jazz'},
+            verified_library_ids => ['jazz'], media_roots => ['/music'], scan_generation => 'scan-1',
+            cache_dir => $auto_cache, scan_snapshot => 1}, is_current => sub { 1 },
+    );
+    my $locked_status;
+    $until = time + 15;
+    while (time < $until) { $locked_status = $locked->poll; last if $locked_status->{state} ne 'running' || $locked_status->{waiting}; sleep 0.02 }
+    ok($locked_status && $locked_status->{waiting}, 'scan snapshot retries a temporary SQLite lock without blocking the caller');
+    $lock_db->do('ROLLBACK');
+    $lock_db->disconnect;
+    $clock += 2;
+    $until = time + 20;
+    while (time < $until) { $locked_status = $locked->poll; last if $locked_status->{state} ne 'running'; sleep 0.02 }
+    is($locked_status->{state}, 'completed', 'scan snapshot succeeds after the database lock is released');
 }
 done_testing();
