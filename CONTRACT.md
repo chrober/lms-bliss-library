@@ -33,17 +33,27 @@ derive its existing membership checksum, avoiding a second host membership
 scan on a warm hit. The shared capture still reads membership on each worker
 request; this does not yet meet the plan's no-rescan warm-path objective.
 
-The prototype builder acquires Lyrion membership and Bliss rows using read-only connections, delegates filename/CUE mapping to the caller, and rejects changes detected via SQLite `data_version` and database file metadata during a build. `build_verified` additionally fingerprints each database and its optional WAL twice before and after the build, rejecting detected changes. `capture_source_verified` separately captures the same membership and database identities without mapping or scanning Bliss candidate rows; a worker can use it to find a cached inventory before attempting a full build. It still scans membership and repeatedly hashes both database files, so it is not yet an efficient warm-path solution. Checks cannot prevent a change after validation or establish an atomic snapshot spanning both databases. `FileIdentity::make_mapper` supplies a reusable Lyrion URL/media-root mapper with CUE suffixes and precomputed root descriptors; parity with both hosts, all supported operating systems and unusual encodings still requires integration tests. The caller still validates the named library and scan/root generation. Do not run this synchronous code on the Lyrion event loop.
+The prototype builder acquires Lyrion membership and Bliss rows using read-only connections, delegates filename/CUE mapping to the caller, and rejects changes detected via SQLite `data_version` and database file metadata during a build. `build_verified` additionally checks candidate-relevant database identities before and after the build. `capture_source_verified` captures those identities and membership without mapping candidates; a worker can use it to find a cached inventory before attempting a full build. Checks cannot prevent a change after validation or establish an atomic snapshot spanning both databases. `FileIdentity::make_mapper` supplies a reusable Lyrion URL/media-root mapper with CUE suffixes and precomputed root descriptors; parity with both hosts, all supported operating systems and unusual encodings still requires integration tests. The caller still validates the named library and scan/root generation. Do not run this synchronous code on the Lyrion event loop.
 
 `Worker` launches a separate executable and exposes non-blocking polling, terminal status and cancellation. `bin/build-inventory.pl` reads a request file, bootstraps the Lyrion OS and utility modules, builds a verified inventory and writes JSON to its private stdout file. It requests lower CPU priority on Unix. Lab's development branch invokes this worker; Better Call Bliss invokes the shared builder inside its existing background worker. Synthetic builds have passed using the Pi's actual Lyrion modules. Process cleanup, escalation for workers that ignore termination, cancellation races, lifecycle across shutdown, Windows, and larger-library performance require further work.
 
-Each worker opens read-only SQLite observer connections and hashes each database
-and WAL twice to establish its initial fingerprint. Subsequent checks within
-that worker reuse the fingerprint only while file identity and the observers'
-`PRAGMA data_version` remain unchanged. A detected change fails the worker;
-fingerprints are never reused across worker processes. This detects normal
-SQLite commits and file replacements, not arbitrary out-of-band byte edits
-that evade both file metadata and SQLite change detection.
+The candidate worker opens read-only SQLite observer connections and hashes a
+deterministic, length-framed stream of candidate-relevant rows. Lyrion identity
+covers local audio track IDs, URLs and track numbers; Bliss identity covers row
+IDs, files and eligibility, including ignored rows needed for ambiguity checks.
+Library membership and media roots have separate identities. Consequently an
+unrelated listening-history update does not invalidate a candidate inventory.
+Subsequent checks within that worker reuse the fingerprint only while file
+identity and the observers' `PRAGMA data_version` remain unchanged. A detected
+change fails the worker; fingerprints are never reused across worker processes.
+This detects normal SQLite commits and file replacements, not arbitrary
+out-of-band byte edits that evade both metadata and SQLite change detection.
+
+These identities cover only candidate membership and file mapping. Host-owned
+metadata artifacts can depend on additional data, such as track durations,
+recording IDs and artist credits, and must maintain their own broader freshness
+checks. They must not use the candidate-only fingerprint as proof that those
+additional fields are unchanged.
 
 `Coordinator` is a prototype in-process scheduler. Requests with the same frozen scope and supplied source identities share a worker; its default limit is one concurrent worker, and other keys wait in FIFO order. Each subscriber can cancel independently; the worker is cancelled when the last subscriber leaves. A worker's lock-contention exit status 75 schedules a non-blocking retry, with exponential delay starting at two seconds, capped at 30 seconds and at 30 retries by default. Waiting jobs do not occupy a worker slot and can be cancelled. Exhausted retries report an error. Successful results are validated against the frozen identity before callbacks are delivered. A host must call `poll`, provide safe worker launch and result collection callbacks with unique output paths for every attempt, and report callback failures. The coordinator does not yet provide a process-wide singleton across independently bundled host copies, priority promotion, shutdown handling or automatic Lyrion timers. Collecting and copying a large result may still block its caller.
 

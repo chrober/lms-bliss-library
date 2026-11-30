@@ -39,8 +39,8 @@ ok(Plugins::BlissLibrary::CandidateInventory::validate_inventory($result, scope 
 my $all = Plugins::BlissLibrary::Builder::build(%args, scope => {kind => 'all'});
 is_deeply($all->{row_ids}, [11, 12, 13], 'unrestricted scope considers all local audio tracks');
 my $verified = Plugins::BlissLibrary::Builder::build_verified(%args, scope => {kind => 'all'});
-is($verified->{source}->{lyrion_database}, Plugins::BlissLibrary::SourceIdentity::database_fingerprint($lyrion), 'verified build binds actual Lyrion database identity, not caller placeholder');
-is($verified->{source}->{bliss_database}, Plugins::BlissLibrary::SourceIdentity::database_fingerprint($bliss), 'verified build binds actual Bliss database identity');
+is($verified->{source}->{lyrion_database}, Plugins::BlissLibrary::SourceIdentity::candidate_fingerprint($lyrion, 'lyrion'), 'verified build binds actual Lyrion candidate identity, not caller placeholder');
+is($verified->{source}->{bliss_database}, Plugins::BlissLibrary::SourceIdentity::candidate_fingerprint($bliss, 'bliss'), 'verified build binds actual Bliss candidate identity');
 is_deeply($verified->{row_ids}, [11, 12, 13], 'verified build preserves the eligible set');
 my $capture_named = eval { Plugins::BlissLibrary::Builder::capture_source_verified(%args, scope => $scope, library_exists => sub { $_[0] eq 'jazz' }) };
 ok($capture_named, 'source can be captured without mapping Bliss candidates');
@@ -52,6 +52,21 @@ my $verified_named = Plugins::BlissLibrary::Builder::build_verified(%args, scope
 is_deeply($capture_named, $verified_named->{source}, 'captured named-library identity matches a verified build');
 my $capture_all = eval { Plugins::BlissLibrary::Builder::capture_source_verified(%args, scope => {kind => 'all'}) };
 is_deeply($capture_all, $verified->{source}, 'captured unrestricted identity matches a verified build');
+{
+    my $keeper = DBI->connect("dbi:SQLite:dbname=$lyrion", '', '', {RaiseError => 1});
+    $keeper->selectrow_array('SELECT COUNT(*) FROM tracks');
+    my $before_unrelated = Plugins::BlissLibrary::Builder::capture_source_verified(%args, scope => $scope,
+        library_exists => sub { 1 });
+    my $writer = DBI->connect("dbi:SQLite:dbname=$lyrion", '', '', {RaiseError => 1});
+    $writer->do('CREATE TABLE listening_history (play_count INTEGER)');
+    $writer->do('INSERT INTO listening_history VALUES (1)');
+    $writer->disconnect;
+    my $after = eval { Plugins::BlissLibrary::Builder::capture_source_verified(%args, scope => $scope,
+        library_exists => sub { 1 }) };
+    diag("capture after unrelated write: $@") unless $after;
+    is_deeply($after, $before_unrelated, 'unrelated Lyrion writes do not invalidate the candidate identity');
+    $keeper->disconnect;
+}
 my $capture_missing = eval { Plugins::BlissLibrary::Builder::capture_source_verified(%args, scope => {kind => 'library', id => 'deleted'}, library_exists => sub { 0 }); 1 };
 ok(!$capture_missing, 'capturing identity of a missing library fails closed');
 my $missing = eval { Plugins::BlissLibrary::Builder::build(%args, scope => {kind => 'library', id => 'deleted'}, library_exists => sub { 0 }); 1 };

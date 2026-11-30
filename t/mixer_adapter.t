@@ -20,7 +20,7 @@ $db->do('CREATE TABLE TracksV2 (File TEXT, Ignore INTEGER)');
 $db->do(q{INSERT INTO TracksV2(rowid,File,Ignore) VALUES (1,'inside.flac',0), (2,'inside.flac',0), (3,'outside.flac',0), (4,'ignored.flac',1), (5,'album.cue.CUE_TRACK.3',0)});
 $db->disconnect;
 my $scope = {kind => 'library', id => 'jazz'};
-my $source = {lyrion_database => 'lms', bliss_database => Plugins::BlissLibrary::SourceIdentity::database_fingerprint($path), scan_generation => 'scan', media_roots => 'roots', membership => 'members'};
+my $source = {lyrion_database => 'lms', bliss_database => Plugins::BlissLibrary::SourceIdentity::candidate_fingerprint($path, 'bliss'), scan_generation => 'scan', media_roots => 'roots', membership => 'members'};
 sub inventory { return Plugins::BlissLibrary::CandidateInventory::make_inventory(scope => $scope, source => $source, row_ids => $_[0]) }
 my $value = inventory([1, 2, 5]);
 my %args = (inventory => $value, scope => $scope, source => $source, bliss_path => $path);
