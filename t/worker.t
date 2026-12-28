@@ -4,6 +4,7 @@ use Test::More;
 use File::Spec;
 use File::Temp qw(tempdir);
 use Time::HiRes qw(time sleep);
+use Fcntl qw(:flock);
 use lib 'lib';
 use Plugins::BlissLibrary::Worker;
 
@@ -34,6 +35,19 @@ close $read;
 is($worker->poll->{state}, 'completed', 'terminal state remains stable');
 $worker->cancel;
 is($worker->poll->{state}, 'completed', 'cancelling an already completed worker does not change its outcome');
+SKIP: {
+    skip 'inherited flock requires Unix', 3 if $^O eq 'MSWin32';
+    my $locked_out = File::Spec->catfile($dir, 'locked.out');
+    my $locked_worker = Plugins::BlissLibrary::Worker->start(
+        command=>[$^X, '-e', 'sleep 2'], stdout_path=>$locked_out,
+        stderr_path=>File::Spec->catfile($dir,'locked.err'), lock_stdout=>1,
+    );
+    open my $reader, '+<', $locked_out or die $!;
+    ok(!flock($reader, LOCK_EX|LOCK_NB), 'child inherits the exclusive output lock');
+    is(run_until_done($locked_worker)->{state}, 'completed', 'locked child completes');
+    ok(flock($reader, LOCK_EX|LOCK_NB), 'output lock is available after child exit');
+    close $reader;
+}
 my $failed = Plugins::BlissLibrary::Worker->start(
     command => [$^X, '-e', 'exit 7'],
     stdout_path => File::Spec->catfile($dir, 'failure.out'), stderr_path => File::Spec->catfile($dir, 'failure.err'),
